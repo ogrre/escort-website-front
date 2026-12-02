@@ -37,6 +37,13 @@ const copy = computed(() =>
         saving: 'Saving…',
         createDraftHint: 'Create the draft first, then add your photos below.',
         photosHint: 'Photos are added immediately. Reordering is saved automatically.',
+        ageStarted: 'Age verification opened in a new tab. Return here when it is complete.',
+        ageStartFailed: 'Age verification could not be started.',
+        ageConfirmed: 'Age verified. You can now publish your listing.',
+        preview: 'Preview as visitor',
+        previewTitle: 'Visitor preview',
+        previewDraft: 'This is a preview. Visitors will see the profile after publication.',
+        previewEmpty: 'Add at least one photo to see the gallery here.',
         publish: 'Publish listing',
         placeholders: {
           name: 'Your name or professional name',
@@ -74,6 +81,13 @@ const copy = computed(() =>
         saving: 'Enregistrement…',
         createDraftHint: 'Créez d’abord le brouillon, puis ajoutez vos photos ci-dessous.',
         photosHint: 'Les photos sont ajoutées immédiatement. Leur ordre est enregistré automatiquement.',
+        ageStarted: 'La vérification d’âge est ouverte dans un nouvel onglet. Revenez ici une fois terminée.',
+        ageStartFailed: 'La vérification d’âge n’a pas pu démarrer.',
+        ageConfirmed: 'Âge vérifié. Vous pouvez maintenant publier votre annonce.',
+        preview: 'Prévisualiser comme visiteur',
+        previewTitle: 'Aperçu visiteur',
+        previewDraft: 'Ceci est un aperçu. Les visiteurs verront le profil après sa publication.',
+        previewEmpty: 'Ajoutez au moins une photo pour afficher la galerie ici.',
         publish: 'Publier l’annonce',
         placeholders: {
           name: 'Votre nom ou nom professionnel',
@@ -98,6 +112,8 @@ const locations = ref<City[]>([]);
 const locationId = ref('');
 const subscription = ref<{ plan?: string; status?: string; ends_at?: string } | null>(null);
 const subscribing = ref(false);
+const previewOpen = ref(false);
+const previewPhotoIndex = ref(0);
 const contactTypes = ['phone', 'whatsapp', 'snapchat', 'telegram', 'instagram', 'other'];
 const form = reactive({
   name: '',
@@ -154,6 +170,30 @@ function contactLabel(type: string) {
       }[type] ?? type
     );
   return labels[type] ?? type;
+}
+
+const previewPhoto = computed(() => photos.value[previewPhotoIndex.value] ?? null);
+const previewContacts = computed(() =>
+  contactTypes
+    .map((type) => ({ type, ...form.contacts[type] }))
+    .filter((contact) => contact.enabled && contact.value.trim()),
+);
+const previewServices = computed(() => form.services.filter((service) => service.trim()));
+
+function openPreview() {
+  previewPhotoIndex.value = 0;
+  previewOpen.value = true;
+}
+
+function previousPreviewPhoto() {
+  if (!photos.value.length) return;
+  previewPhotoIndex.value =
+    (previewPhotoIndex.value - 1 + photos.value.length) % photos.value.length;
+}
+
+function nextPreviewPhoto() {
+  if (!photos.value.length) return;
+  previewPhotoIndex.value = (previewPhotoIndex.value + 1) % photos.value.length;
 }
 
 function headers() {
@@ -247,15 +287,21 @@ async function startAgeVerification() {
       { return_url: `${window.location.origin}/dashboard` },
       { headers: headers() },
     );
-    if (verificationWindow) {
-      verificationWindow.location.href = response.data.verification_url;
-    } else {
-      window.location.href = response.data.verification_url;
+    const verificationUrl = response.data?.verification_url;
+    if (typeof verificationUrl !== 'string' || !/^https:\/\//.test(verificationUrl)) {
+      throw new Error('Missing Yoti verification URL');
     }
-    message.value = 'Vérification ouverte dans un nouvel onglet. Revenez ici une fois terminée.';
-  } catch {
+    if (verificationWindow && !verificationWindow.closed) {
+      verificationWindow.location.replace(verificationUrl);
+    } else {
+      window.location.assign(verificationUrl);
+    }
+    message.value = copy.value.ageStarted;
+  } catch (reason: unknown) {
     verificationWindow?.close();
-    message.value = 'La confirmation d’âge n’a pas pu être enregistrée.';
+    const response = reason as { response?: { data?: { message?: string; errors?: Record<string, string[]> } } };
+    const errors = Object.values(response.response?.data?.errors ?? {}).flat();
+    message.value = errors.join(' ') || response.response?.data?.message || copy.value.ageStartFailed;
   } finally {
     confirmingAge.value = false;
   }
@@ -285,6 +331,9 @@ onMounted(async () => {
     const userResponse = await api.get('/auth/me', { headers: headers() });
     ageConfirmed.value = Boolean(userResponse.data.age_confirmed);
     localStorage.setItem('user', JSON.stringify(userResponse.data));
+    if (new URLSearchParams(window.location.search).get('age_verification') === 'success') {
+      message.value = copy.value.ageConfirmed;
+    }
     const data = (await api.get('/my/listings', { headers: headers() })).data.data[0];
     subscription.value = (await api.get('/subscription', { headers: headers() })).data.data;
     if (data) {
@@ -483,6 +532,96 @@ onMounted(async () => {
                   : copy.verifyBeforePublish
         }}
       </button>
+      <button
+        type="button"
+        class="rounded-full border border-stone-300 px-6 py-3 font-medium text-stone-700 hover:border-dusty hover:text-dusty-dark"
+        @click="openPreview"
+      >
+        {{ copy.preview }}
+      </button>
+    </div>
+
+    <div
+      v-if="previewOpen"
+      class="fixed inset-0 z-50 overflow-y-auto bg-stone-950/60 p-4 sm:p-8"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="copy.previewTitle"
+      @click.self="previewOpen = false"
+    >
+      <div class="mx-auto max-w-5xl rounded-2xl bg-stone-50 p-4 shadow-2xl sm:p-8">
+        <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p class="eyebrow">{{ copy.previewTitle }}</p>
+            <p class="mt-1 text-sm text-stone-500">{{ copy.previewDraft }}</p>
+          </div>
+          <button
+            type="button"
+            class="rounded-full border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700"
+            @click="previewOpen = false"
+          >
+            {{ english ? 'Close' : 'Fermer' }}
+          </button>
+        </div>
+
+        <main class="v8-profile v8-profile-detail v8-container !p-0">
+          <div class="v8-profile-topline">
+            <nav class="e-breadcrumb" :aria-label="english ? 'Breadcrumb' : 'Fil d’Ariane'">
+              <span>{{ english ? 'Home' : 'Accueil' }}</span><span>/</span>
+              <span>{{ english ? 'Cities' : 'Villes' }}</span><span>/</span>
+              <span>{{ form.name || (english ? 'Your profile' : 'Votre profil') }}</span>
+            </nav>
+            <span class="v8-profile-online muted"><i></i>{{ english ? 'Offline' : 'Hors ligne' }}</span>
+          </div>
+          <header class="v8-profile-head">
+            <div>
+              <p class="e-kicker">{{ english ? 'Public profile' : 'Profil public' }}</p>
+              <h1>{{ form.name || (english ? 'Your profile' : 'Votre profil') }}<span v-if="form.age"> ({{ form.age }})</span></h1>
+              <p class="v8-profile-place">{{ english ? 'Profile in' : 'Profil à' }} {{ form.city || '—' }}</p>
+            </div>
+            <div class="v8-profile-actions">
+              <span class="e-button primary">{{ english ? 'Message' : 'Message' }}</span>
+              <span class="e-button secondary">♡ {{ english ? 'Favorites' : 'Favoris' }}</span>
+            </div>
+          </header>
+          <div class="v8-profile-body">
+            <section class="v8-profile-gallery" :aria-label="english ? 'Photo gallery' : 'Galerie photo'">
+              <div v-if="previewPhoto" class="v8-profile-gallery-main">
+                <img :src="previewPhoto.url" :alt="previewPhoto.alt || form.name" referrerpolicy="no-referrer" />
+                <button v-if="photos.length > 1" type="button" class="v8-profile-gallery-arrow previous" :aria-label="english ? 'Previous photo' : 'Photo précédente'" @click="previousPreviewPhoto">‹</button>
+                <button v-if="photos.length > 1" type="button" class="v8-profile-gallery-arrow next" :aria-label="english ? 'Next photo' : 'Photo suivante'" @click="nextPreviewPhoto">›</button>
+              </div>
+              <div v-else class="v8-profile-gallery-empty">{{ copy.previewEmpty }}</div>
+              <div v-if="photos.length > 1" class="v8-profile-thumbnails">
+                <button v-for="(photo, index) in photos" :key="photo.id" type="button" :class="{ active: previewPhotoIndex === index }" :aria-label="`${english ? 'Photo' : 'Photo'} ${index + 1}`" @click="previewPhotoIndex = index">
+                  <img :src="photo.url" :alt="photo.alt || `${form.name} ${index + 1}`" referrerpolicy="no-referrer" />
+                </button>
+              </div>
+            </section>
+            <aside class="v8-profile-sidebar">
+              <section class="v8-profile-panel v8-profile-contact-panel">
+                <h2>{{ english ? 'Direct contact' : 'Contact direct' }}</h2>
+                <div v-if="previewContacts.length" class="e-contact-grid">
+                  <a v-for="contact in previewContacts" :key="contact.type" href="#" @click.prevent>
+                    {{ contactLabel(contact.type) }}<strong>{{ contact.value }}</strong>
+                  </a>
+                </div>
+                <p v-else class="text-stone-500">{{ english ? 'No contact provided.' : 'Aucun contact renseigné.' }}</p>
+              </section>
+              <section class="v8-profile-panel">
+                <h2>{{ english ? 'Details' : 'Détails' }}</h2>
+                <p v-if="previewServices.length"><span class="v8-profile-label">{{ english ? 'Services' : 'Services' }}</span>{{ previewServices.join(' · ') }}</p>
+                <p v-if="form.status_text"><span class="v8-profile-label">{{ english ? 'Status' : 'Statut' }}</span>{{ form.status_text }}</p>
+                <p v-if="!previewServices.length && !form.status_text" class="text-stone-500">{{ english ? 'No details provided.' : 'Aucun détail renseigné.' }}</p>
+              </section>
+            </aside>
+          </div>
+          <section class="v8-profile-panel v8-profile-about">
+            <h2>{{ english ? 'About' : 'Présentation' }}</h2>
+            <p class="v8-profile-description whitespace-pre-line">{{ form.description || (english ? 'Your description will appear here.' : 'Votre présentation apparaîtra ici.') }}</p>
+          </section>
+        </main>
+      </div>
     </div>
   </section>
 </template>
