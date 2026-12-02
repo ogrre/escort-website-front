@@ -287,15 +287,21 @@ async function startAgeVerification() {
       { return_url: `${window.location.origin}/dashboard` },
       { headers: headers() },
     );
-    if (verificationWindow) {
-      verificationWindow.location.href = response.data.verification_url;
-    } else {
-      window.location.href = response.data.verification_url;
+    const verificationUrl = response.data?.verification_url;
+    if (typeof verificationUrl !== 'string' || !/^https:\/\//.test(verificationUrl)) {
+      throw new Error('Missing Yoti verification URL');
     }
-    message.value = 'Vérification ouverte dans un nouvel onglet. Revenez ici une fois terminée.';
-  } catch {
+    if (verificationWindow && !verificationWindow.closed) {
+      verificationWindow.location.replace(verificationUrl);
+    } else {
+      window.location.assign(verificationUrl);
+    }
+    message.value = copy.value.ageStarted;
+  } catch (reason: unknown) {
     verificationWindow?.close();
-    message.value = 'La confirmation d’âge n’a pas pu être enregistrée.';
+    const response = reason as { response?: { data?: { message?: string; errors?: Record<string, string[]> } } };
+    const errors = Object.values(response.response?.data?.errors ?? {}).flat();
+    message.value = errors.join(' ') || response.response?.data?.message || copy.value.ageStartFailed;
   } finally {
     confirmingAge.value = false;
   }
@@ -325,6 +331,9 @@ onMounted(async () => {
     const userResponse = await api.get('/auth/me', { headers: headers() });
     ageConfirmed.value = Boolean(userResponse.data.age_confirmed);
     localStorage.setItem('user', JSON.stringify(userResponse.data));
+    if (new URLSearchParams(window.location.search).get('age_verification') === 'success') {
+      message.value = copy.value.ageConfirmed;
+    }
     const data = (await api.get('/my/listings', { headers: headers() })).data.data[0];
     subscription.value = (await api.get('/subscription', { headers: headers() })).data.data;
     if (data) {
